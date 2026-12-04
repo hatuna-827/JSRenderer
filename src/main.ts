@@ -3,19 +3,27 @@
 import './style.css'
 /* - const ------------------------------------------------------------------------------------- */
 const draw_size = 1000
-const camera = { x: 0, y: 0, nvx: 1, nvy: 1 }
+
+const settings = {
+	camera: { x: -50, y: 0, nvx: 1, nvy: 0, angle: 0.5, near: 1, far: 100 },
+}
+
+const camera = {
+	...settings.camera,
+	window_width: 2 * Math.tan((settings.camera.angle * Math.PI) / 2),
+}
 const light = { x: -25, y: 25, nvx: 1, nvy: 0 }
 const points = [
 	[
-		{ x: 50, y: 0, nvx: -1, nvy: -0 },
+		{ x: 50, y: 0, nvx: -1, nvy: 0 },
 		{ x: 50, y: 50, nvx: -1, nvy: 0 },
 		{ x: 50, y: 50, nvx: 0, nvy: -1 },
 		{ x: 0, y: 50, nvx: 0, nvy: -1 },
 	],
-	// [
-	// 	{ x: 50, y: 0, nvx: -1, nvy: -0 },
-	// 	{ x: 0, y: 50, nvx: 0, nvy: -1 },
-	// ],
+	[
+		{ x: 50, y: 0, nvx: -1, nvy: 0 },
+		{ x: 0, y: -50, nvx: 0, nvy: 1 },
+	],
 ]
 const keys = new Set()
 /* - init -------------------------------------------------------------------------------------- */
@@ -25,10 +33,12 @@ document.querySelector<HTMLDivElement>('#main')!.innerHTML =
 const canvas = document.querySelector<HTMLCanvasElement>('#canvas')
 const ctx = canvas ? canvas.getContext('2d') : null
 
+draw()
+
 setInterval(() => {
 	let d: [number, number] = [0, 0] // [右,前]
 	let turn = 0 // 右+ 左-
-	const ratio = 0.05
+	const ratio = 0.3
 	const nv = normalize([camera.nvx, camera.nvy])
 
 	if (keys.has('w')) {
@@ -50,16 +60,22 @@ setInterval(() => {
 		turn += 1
 	}
 
-	d = normalize(d)
-	camera.x += d[0] * nv[1] + d[1] * nv[0]
-	camera.y += -d[0] * nv[0] + d[1] * nv[1]
+	if (d[0] !== 0 || d[1] !== 0) {
+		d = normalize(d)
+		camera.x += (d[0] * nv[1] + d[1] * nv[0]) * ratio
+		camera.y += (-d[0] * nv[0] + d[1] * nv[1]) * ratio
+	}
 
-	const rotate = normalize([1, -turn * ratio])
-	camera.nvx = camera.nvx * rotate[0] - camera.nvy * rotate[1]
-	camera.nvy = camera.nvx * rotate[1] + camera.nvy * rotate[0]
+	if (turn !== 0) {
+		const rotate = normalize([1, -turn * ratio * 0.05])
+		camera.nvx = camera.nvx * rotate[0] - camera.nvy * rotate[1]
+		camera.nvy = camera.nvx * rotate[1] + camera.nvy * rotate[0]
+	}
 
-	draw()
-}, 100)
+	if (d[0] !== 0 || d[1] !== 0 || turn !== 0) {
+		draw()
+	}
+}, 10)
 
 /* - add eventListener ------------------------------------------------------------------------- */
 window.addEventListener('keydown', function (e) {
@@ -112,7 +128,10 @@ function renderCamera() {
 	const Cpoints = points.map(line =>
 		line.map(point => transformToCamera([point.x, point.y, point.nvx, point.nvy]))
 	)
-	const Buffer: ([] | [number, number])[] = Array.from({ length: 500 }, () => [])
+	const Buffer: ({ brightness: number; depth: number; distance: number } | null)[] = Array.from(
+		{ length: 500 },
+		() => null
+	)
 	const Cligth = opp(
 		transformToCamera([light.x, light.y, light.nvx, light.nvy]).slice(2, 4) as [number, number]
 	)
@@ -125,32 +144,39 @@ function renderCamera() {
 			const endX = clamp(line[i + 1][0] * 5, -249, 249)
 			const step = startX <= endX ? 1 : -1
 			for (let j = Math.round(startX); j * step <= endX * step; j += step) {
-				const t = 1 - (j - startX) / (endX - startX)
-				const depth = line[i][1] * t + line[i + 1][1] * (1 - t)
+				const t = (j - startX) / (endX - startX)
+				const depth = line[i][1] * (1 - t) + line[i + 1][1] * t
 				const buf = Buffer[j + 250]
-				if (depth < 0 || (buf.length !== 0 && buf[1] <= depth)) {
+				if (depth < 0 || (buf !== null && buf.depth <= depth)) {
 					continue
 				}
 				let normal_v = normalize([
-					startNv[0] * t + endNv[0] * (1 - t),
-					startNv[1] * t + endNv[1] * (1 - t),
+					startNv[0] * (1 - t) + endNv[0] * t,
+					startNv[1] * (1 - t) + endNv[1] * t,
 				])
 				if (normal_v[1] > 0) {
 					normal_v = opp(normal_v)
 				}
-				Buffer[j + 250] = [dot(normal_v, Cligth), depth]
+				Buffer[j + 250] = {
+					brightness: dot(normal_v, Cligth),
+					depth,
+					distance: Math.sqrt(
+						(line[i][0] * (1 - t) + line[i + 1][0] * t) ** 2 +
+							(line[i][1] * (1 - t) + line[i + 1][1] * t) ** 2
+					),
+				}
 			}
 		}
 	})
 
 	for (let i = 0; i < 500; ++i) {
 		const buf = Buffer[i]
-		if (buf.length !== 0) {
-			const hex = clamp(Math.round(buf[0] * 100 + 100), 0, 255)
+		if (buf !== null) {
+			const hex = clamp(Math.round(buf.brightness * 100 + 100), 0, 255)
 				.toString(16)
 				.padStart(2, '0')
 			ctx.fillStyle = `#${hex}${hex}${hex}`
-			const height = clamp(5000 / buf[1], 10, 500)
+			const height = clamp(10000 / buf.distance, 10, 500)
 			ctx.fillRect(2 * i, 500 - height / 2, 2, height)
 		}
 	}
