@@ -1,28 +1,30 @@
-'use strict'
 /* - import ------------------------------------------------------------------------------------ */
 import './style.css'
+import { Vec2 } from './vector'
 /* - const ------------------------------------------------------------------------------------- */
 const draw_size = 1000
 
 const settings = {
-	camera: { x: -50, y: 0, nvx: 1, nvy: 0, angle: 0.5, near: 1, far: 100 },
+	camera: { p: new Vec2(-50, 0), n: new Vec2(1, 0), angle: 0.5, near: 1, far: 100 },
+	light: { p: new Vec2(-25, 25), n: new Vec2(1, 0) },
 }
 
 const camera = {
 	...settings.camera,
+	n: settings.camera.n.normalize(),
 	window_width: 2 * Math.tan((settings.camera.angle * Math.PI) / 2),
 }
-const light = { x: -25, y: 25, nvx: 1, nvy: 0 }
+const light = { ...settings.light, n: settings.light.n.normalize() }
 const points = [
 	[
-		{ x: 50, y: 0, nvx: -1, nvy: 0 },
-		{ x: 50, y: 50, nvx: -1, nvy: 0 },
-		{ x: 50, y: 50, nvx: 0, nvy: -1 },
-		{ x: 0, y: 50, nvx: 0, nvy: -1 },
+		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
+		{ p: new Vec2(50, 50), n: new Vec2(-1, 0) },
+		{ p: new Vec2(50, 50), n: new Vec2(0, -1) },
+		{ p: new Vec2(0, 50), n: new Vec2(0, -1) },
 	],
 	[
-		{ x: 50, y: 0, nvx: -1, nvy: 0 },
-		{ x: 0, y: -50, nvx: 0, nvy: 1 },
+		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
+		{ p: new Vec2(0, -50), n: new Vec2(0, 1) },
 	],
 ]
 const keys = new Set()
@@ -35,47 +37,47 @@ const ctx = canvas ? canvas.getContext('2d') : null
 
 draw()
 
+const intervalms = 10
+const movementSpeed = intervalms / 50 // 20 / s
+const rotationSpeed = (intervalms * Math.PI) / 2000 // pi/2 / s
 setInterval(() => {
-	let d: [number, number] = [0, 0] // [右,前]
-	let turn = 0 // 右+ 左-
-	const ratio = 0.3
-	const nv = normalize([camera.nvx, camera.nvy])
+	let d: [number, number] = [0, 0] // [前,左]
+	let turn = 0 // 右- 左+
+	const nv = camera.n.normalize()
 
 	if (keys.has('w')) {
-		d[1] += 1
-	}
-	if (keys.has('a')) {
-		d[0] -= 1
-	}
-	if (keys.has('s')) {
-		d[1] -= 1
-	}
-	if (keys.has('d')) {
 		d[0] += 1
 	}
+	if (keys.has('a')) {
+		d[1] += 1
+	}
+	if (keys.has('s')) {
+		d[0] -= 1
+	}
+	if (keys.has('d')) {
+		d[1] -= 1
+	}
 	if (keys.has('ArrowLeft')) {
-		turn -= 1
+		turn += 1
 	}
 	if (keys.has('ArrowRight')) {
-		turn += 1
+		turn -= 1
 	}
 
 	if (d[0] !== 0 || d[1] !== 0) {
-		d = normalize(d)
-		camera.x += (d[0] * nv[1] + d[1] * nv[0]) * ratio
-		camera.y += (-d[0] * nv[0] + d[1] * nv[1]) * ratio
+		camera.p = camera.p.add(new Vec2(...d).rotate(nv).normalize().scale(movementSpeed))
 	}
 
 	if (turn !== 0) {
-		const rotate = normalize([1, -turn * ratio * 0.05])
-		camera.nvx = camera.nvx * rotate[0] - camera.nvy * rotate[1]
-		camera.nvy = camera.nvx * rotate[1] + camera.nvy * rotate[0]
+		camera.n = camera.n.rotate(
+			new Vec2(Math.cos(rotationSpeed * turn), Math.sin(rotationSpeed * turn)).normalize()
+		)
 	}
 
 	if (d[0] !== 0 || d[1] !== 0 || turn !== 0) {
 		draw()
 	}
-}, 10)
+}, intervalms)
 
 /* - add eventListener ------------------------------------------------------------------------- */
 window.addEventListener('keydown', function (e) {
@@ -87,16 +89,17 @@ window.addEventListener('keyup', function (e) {
 /* - function ---------------------------------------------------------------------------------- */
 function render2D() {
 	if (!ctx) return
-	const offset = { x: 200, y: 200 }
+	const offset = new Vec2(200, 200)
 	const scale = 2
 	ctx.beginPath()
-	Array.from([camera, light]).forEach(({ x, y, nvx, nvy }, i) => {
-		ctx.moveTo(offset.x + x * scale, offset.y - y * scale)
-		const nvdir = normalize([nvx, nvy])
-		ctx.lineTo(
-			offset.x + x * scale + nvdir[0] * scale * 10,
-			offset.y - y * scale - nvdir[1] * scale * 10
-		)
+	Array.from([camera, light]).forEach(({ p, n }, i) => {
+		const position = p.scale(scale).act(1, 0, 0, -1).add(offset)
+		ctx.moveTo(...position.value)
+		const nvdir = n
+			.normalize()
+			.scale(scale * 10)
+			.act(1, 0, 0, -1)
+		ctx.lineTo(...position.add(nvdir).value)
 		if (i === 0) {
 		}
 	})
@@ -104,19 +107,17 @@ function render2D() {
 	ctx.stroke()
 	points.forEach(line => {
 		line.forEach((point, i) => {
+			const position = offset.add(point.p.scale(scale).act(1, 0, 0, -1))
 			if (i !== 0) {
 				ctx.beginPath()
-				ctx.moveTo(offset.x + line[i - 1].x * scale, offset.y - line[i - 1].y * scale)
-				ctx.lineTo(offset.x + point.x * scale, offset.y - point.y * scale)
+				ctx.moveTo(...offset.add(line[i - 1].p.scale(scale).act(1, 0, 0, -1)).value)
+				ctx.lineTo(...position.value)
 				ctx.strokeStyle = '#000'
 				ctx.stroke()
 			}
 			ctx.beginPath()
-			ctx.moveTo(
-				offset.x + point.x * scale + point.nvx * scale * 10,
-				offset.y - point.y * scale - point.nvy * scale * 10
-			)
-			ctx.lineTo(offset.x + point.x * scale, offset.y - point.y * scale)
+			ctx.moveTo(...position.value)
+			ctx.lineTo(...position.add(point.n.scale(scale * 10).act(1, 0, 0, -1)).value)
 			ctx.strokeStyle = '#00f'
 			ctx.stroke()
 		})
@@ -125,45 +126,38 @@ function render2D() {
 
 function renderCamera() {
 	if (!ctx) return
-	const Cpoints = points.map(line =>
-		line.map(point => transformToCamera([point.x, point.y, point.nvx, point.nvy]))
-	)
+	const Cpoints = points.map(line => line.map(point => transformToCamera([point.p, point.n])))
 	const Buffer: ({ brightness: number; depth: number; distance: number } | null)[] = Array.from(
 		{ length: 500 },
 		() => null
 	)
-	const Cligth = opp(
-		transformToCamera([light.x, light.y, light.nvx, light.nvy]).slice(2, 4) as [number, number]
-	)
+	const Cligth = transformToCamera([light.p, light.n])[1].invert()
 
 	Cpoints.forEach(line => {
 		for (let i = 0; i < line.length - 1; ++i) {
-			const startNv = normalize([line[i][2], line[i][3]])
-			const endNv = normalize([line[i + 1][2], line[i + 1][3]])
-			const startX = clamp(line[i][0] * 5, -249, 249)
-			const endX = clamp(line[i + 1][0] * 5, -249, 249)
+			const startP = line[i][0]
+			const endP = line[i + 1][0]
+			const startNv = line[i][1]
+			const endNv = line[i + 1][1]
+			const startX = clamp(line[i][0].x * 5, -249, 249)
+			const endX = clamp(line[i + 1][0].x * 5, -249, 249)
 			const step = startX <= endX ? 1 : -1
 			for (let j = Math.round(startX); j * step <= endX * step; j += step) {
 				const t = (j - startX) / (endX - startX)
-				const depth = line[i][1] * (1 - t) + line[i + 1][1] * t
+				const p = startP.lerp(endP, t)
+				const depth = line[i][0].y * (1 - t) + line[i + 1][0].y * t
 				const buf = Buffer[j + 250]
 				if (depth < 0 || (buf !== null && buf.depth <= depth)) {
 					continue
 				}
-				let normal_v = normalize([
-					startNv[0] * (1 - t) + endNv[0] * t,
-					startNv[1] * (1 - t) + endNv[1] * t,
-				])
-				if (normal_v[1] > 0) {
-					normal_v = opp(normal_v)
+				let normal_v = startNv.lerp(endNv, t).normalize()
+				if (normal_v.y > 0) {
+					normal_v = normal_v.invert()
 				}
 				Buffer[j + 250] = {
-					brightness: dot(normal_v, Cligth),
+					brightness: normal_v.dot(Cligth),
 					depth,
-					distance: Math.sqrt(
-						(line[i][0] * (1 - t) + line[i + 1][0] * t) ** 2 +
-							(line[i][1] * (1 - t) + line[i + 1][1] * t) ** 2
-					),
+					distance: Math.sqrt(p.x ** 2 + p.y ** 2),
 				}
 			}
 		}
@@ -182,33 +176,14 @@ function renderCamera() {
 	}
 }
 
-function transformToCamera([a, b, c, d]: [number, number, number, number]): [
-	number,
-	number,
-	number,
-	number,
-] {
-	const P: [number, number] = [a - camera.x, b - camera.y]
-	const F = normalize([camera.nvx, camera.nvy])
-	const R: [number, number] = [F[1], -F[0]]
-	const Q: [number, number] = [dot(P, R), dot(P, F)]
-	const D: [number, number] = [c, d]
-	return [...Q, dot(D, R), dot(D, F)]
+function transformToCamera([p, n]: [Vec2, Vec2]): [Vec2, Vec2] {
+	const P = p.add(camera.p.invert())
+	const F = camera.n.act(0, 1, 1, 0)
+	return [P.rotate(F), n.rotate(F).normalize()]
 }
 
-function normalize([a, b]: [number, number]): [number, number] {
-	const magnitude = Math.sqrt(a ** 2 + b ** 2)
-	if (magnitude === 0) return [0, 0]
-	return [a / magnitude, b / magnitude]
-}
-function dot([a, b]: [number, number], [c, d]: [number, number]): number {
-	return a * c + b * d
-}
 function clamp(x: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, x))
-}
-function opp([a, b]: [number, number]): [number, number] {
-	return [-a, -b]
 }
 
 function draw() {
