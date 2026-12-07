@@ -5,7 +5,7 @@ import { Vec2 } from './vector'
 const draw_size = 1000
 
 const settings = {
-	camera: { p: new Vec2(-50, 0), n: new Vec2(1, 0), angle: 0.5, near: 1, far: 100 },
+	camera: { p: new Vec2(-50, 0), n: new Vec2(1, 0), angle: 0.5, near: 1, far: 500 },
 	light: { p: new Vec2(-25, 25), n: new Vec2(1, 0) },
 }
 
@@ -13,14 +13,21 @@ const camera = {
 	...settings.camera,
 	n: settings.camera.n.normalize(),
 	window_width: 2 * Math.tan((settings.camera.angle * Math.PI) / 2),
+	yn: settings.camera.near / settings.camera.far,
 }
+const xRatio = 500 / (camera.window_width * camera.far)
+const yRatio = 1 / (camera.far * (1 - camera.yn))
+const yOffset = camera.yn / (camera.yn - 1)
+
 const light = { ...settings.light, n: settings.light.n.normalize() }
 const points = [
 	[
-		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
-		{ p: new Vec2(50, 50), n: new Vec2(-1, 0) },
-		{ p: new Vec2(50, 50), n: new Vec2(0, -1) },
 		{ p: new Vec2(0, 50), n: new Vec2(0, -1) },
+		{ p: new Vec2(50, 50), n: new Vec2(0, -1) },
+	],
+	[
+		{ p: new Vec2(50, 50), n: new Vec2(-1, 0) },
+		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
 	],
 	[
 		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
@@ -69,9 +76,9 @@ setInterval(() => {
 	}
 
 	if (turn !== 0) {
-		camera.n = camera.n.rotate(
-			new Vec2(Math.cos(rotationSpeed * turn), Math.sin(rotationSpeed * turn)).normalize()
-		)
+		camera.n = camera.n
+			.rotate(new Vec2(Math.cos(rotationSpeed * turn), Math.sin(rotationSpeed * turn)))
+			.normalize()
 	}
 
 	if (d[0] !== 0 || d[1] !== 0 || turn !== 0) {
@@ -105,6 +112,24 @@ function render2D() {
 	})
 	ctx.strokeStyle = '#00f'
 	ctx.stroke()
+
+	ctx.beginPath()
+	const cP = camera.p.scale(scale).act(1, 0, 0, -1).add(offset)
+	ctx.moveTo(...cP.value)
+	ctx.lineTo(
+		...new Vec2(camera.far, (camera.far * camera.window_width) / 2)
+			.rotate(camera.n.act(1, 0, 0, -1))
+			.add(cP).value
+	)
+	ctx.lineTo(
+		...new Vec2(camera.far, -(camera.far * camera.window_width) / 2)
+			.rotate(camera.n.act(1, 0, 0, -1))
+			.add(cP).value
+	)
+	ctx.lineTo(...cP.value)
+	ctx.strokeStyle = '#0f0'
+	ctx.stroke()
+
 	points.forEach(line => {
 		line.forEach((point, i) => {
 			const position = offset.add(point.p.scale(scale).act(1, 0, 0, -1))
@@ -126,12 +151,12 @@ function render2D() {
 
 function renderCamera() {
 	if (!ctx) return
-	const Cpoints = points.map(line => line.map(point => transformToCamera([point.p, point.n])))
+	const Cpoints = points.map(line => line.map(point => toView([point.p, point.n])))
 	const Buffer: ({ brightness: number; depth: number; distance: number } | null)[] = Array.from(
 		{ length: 500 },
 		() => null
 	)
-	const Cligth = transformToCamera([light.p, light.n])[1].invert()
+	const Cligth = toView([light.p, light.n])[1].invert()
 
 	Cpoints.forEach(line => {
 		for (let i = 0; i < line.length - 1; ++i) {
@@ -139,14 +164,14 @@ function renderCamera() {
 			const endP = line[i + 1][0]
 			const startNv = line[i][1]
 			const endNv = line[i + 1][1]
-			const startX = clamp(line[i][0].x * 5, -249, 249)
-			const endX = clamp(line[i + 1][0].x * 5, -249, 249)
+			const startX = toBufferIndex(line[i][0])
+			const endX = toBufferIndex(line[i + 1][0])
 			const step = startX <= endX ? 1 : -1
-			for (let j = Math.round(startX); j * step <= endX * step; j += step) {
+			for (let j = startX; j * step <= endX * step; j += step) {
 				const t = (j - startX) / (endX - startX)
 				const p = startP.lerp(endP, t)
 				const depth = line[i][0].y * (1 - t) + line[i + 1][0].y * t
-				const buf = Buffer[j + 250]
+				const buf = Buffer[j]
 				if (depth < 0 || (buf !== null && buf.depth <= depth)) {
 					continue
 				}
@@ -154,7 +179,7 @@ function renderCamera() {
 				if (normal_v.y > 0) {
 					normal_v = normal_v.invert()
 				}
-				Buffer[j + 250] = {
+				Buffer[j] = {
 					brightness: normal_v.dot(Cligth),
 					depth,
 					distance: Math.sqrt(p.x ** 2 + p.y ** 2),
@@ -176,10 +201,22 @@ function renderCamera() {
 	}
 }
 
-function transformToCamera([p, n]: [Vec2, Vec2]): [Vec2, Vec2] {
+function toView([p, n]: [Vec2, Vec2]): [Vec2, Vec2] {
 	const P = p.add(camera.p.invert())
 	const F = camera.n.act(0, 1, 1, 0)
-	return [P.rotate(F), n.rotate(F).normalize()]
+	return [P.rotate(F), n.rotate(F)]
+}
+function toBufferIndex(p: Vec2): number {
+	return clamp(
+		Math.round(
+			p
+				.act(xRatio, 0, 0, yRatio)
+				.add(new Vec2(0, yOffset))
+				.scale(camera.far / p.y).x + 250
+		),
+		0,
+		499
+	)
 }
 
 function clamp(x: number, min: number, max: number): number {
