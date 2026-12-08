@@ -1,21 +1,21 @@
 /* - import ------------------------------------------------------------------------------------ */
 import './style.css'
-import { Vec2 } from './vector'
+import { Vec2, Vec3 } from './vector'
 /* - const ------------------------------------------------------------------------------------- */
 const draw_size = 1000
 
 const settings = {
-	camera: { p: new Vec2(-50, 0), n: new Vec2(1, 0), angle: 0.5, near: 1, far: 500 },
+	camera: { p: new Vec2(-50, 0), n: new Vec2(1, 0), angle: 0.5, near: 1, far: 250 },
 	light: { p: new Vec2(-25, 25), n: new Vec2(1, 0) },
 }
 
 const camera = {
 	...settings.camera,
 	n: settings.camera.n.normalize(),
-	window_width: 2 * Math.tan((settings.camera.angle * Math.PI) / 2),
+	window_width: Math.tan((settings.camera.angle * Math.PI) / 2),
 	yn: settings.camera.near / settings.camera.far,
 }
-const xRatio = 500 / (camera.window_width * camera.far)
+const xRatio = 1 / (camera.window_width * camera.far)
 const yRatio = 1 / (camera.far * (1 - camera.yn))
 const yOffset = camera.yn / (camera.yn - 1)
 
@@ -33,6 +33,12 @@ const points = [
 		{ p: new Vec2(50, 0), n: new Vec2(-1, 0) },
 		{ p: new Vec2(0, -50), n: new Vec2(0, 1) },
 	],
+]
+const clipping = [
+	{ i: 0, s: 1 },
+	{ i: 0, s: -1 },
+	{ i: 1, s: 1 },
+	{ i: 1, s: -1 },
 ]
 const keys = new Set()
 /* - init -------------------------------------------------------------------------------------- */
@@ -117,13 +123,15 @@ function render2D() {
 	const cP = camera.p.scale(scale).act(1, 0, 0, -1).add(offset)
 	ctx.moveTo(...cP.value)
 	ctx.lineTo(
-		...new Vec2(camera.far, (camera.far * camera.window_width) / 2)
+		...new Vec2(camera.far, camera.far * camera.window_width)
 			.rotate(camera.n.act(1, 0, 0, -1))
+			.scale(scale)
 			.add(cP).value
 	)
 	ctx.lineTo(
-		...new Vec2(camera.far, -(camera.far * camera.window_width) / 2)
+		...new Vec2(camera.far, -(camera.far * camera.window_width))
 			.rotate(camera.n.act(1, 0, 0, -1))
+			.scale(scale)
 			.add(cP).value
 	)
 	ctx.lineTo(...cP.value)
@@ -151,36 +159,48 @@ function render2D() {
 
 function renderCamera() {
 	if (!ctx) return
-	const Cpoints = points.map(line => line.map(point => toView([point.p, point.n])))
 	const Buffer: ({ brightness: number; depth: number; distance: number } | null)[] = Array.from(
 		{ length: 500 },
 		() => null
 	)
-	const Cligth = toView([light.p, light.n])[1].invert()
 
-	Cpoints.forEach(line => {
+	const Vligth = toView(light).n.invert()
+	const view = points.map(line => line.map(point => toView(point)))
+
+	view.forEach(line => {
 		for (let i = 0; i < line.length - 1; ++i) {
-			const startP = line[i][0]
-			const endP = line[i + 1][0]
-			const startNv = line[i][1]
-			const endNv = line[i + 1][1]
-			const startX = toBufferIndex(line[i][0])
-			const endX = toBufferIndex(line[i + 1][0])
+			const clipP = toClip([
+				{
+					p: new Vec3(...toProjection(line[i].p).value, line[i].p.y / camera.far),
+					n: line[i].n,
+				},
+				{
+					p: new Vec3(...toProjection(line[i + 1].p).value, line[i + 1].p.y / camera.far),
+					n: line[i + 1].n,
+				},
+			])
+			if (clipP === null) continue
+			const NDC = [
+				clipP[0].p.cutVec2().scale(1 / clipP[0].p.z),
+				clipP[1].p.cutVec2().scale(1 / clipP[1].p.z),
+			]
+			const startX = clamp(NDC[0].x * 250 + 250, 0, 499)
+			const endX = clamp(NDC[1].x * 250 + 250, 0, 499)
 			const step = startX <= endX ? 1 : -1
-			for (let j = startX; j * step <= endX * step; j += step) {
+			for (let j = Math.round(startX); j * step <= endX * step; j += step) {
 				const t = (j - startX) / (endX - startX)
-				const p = startP.lerp(endP, t)
-				const depth = line[i][0].y * (1 - t) + line[i + 1][0].y * t
+				const p = clipP[0].p.lerp(clipP[1].p, t)
+				const depth = NDC[0].lerp(NDC[1], t).y
 				const buf = Buffer[j]
 				if (depth < 0 || (buf !== null && buf.depth <= depth)) {
 					continue
 				}
-				let normal_v = startNv.lerp(endNv, t).normalize()
-				if (normal_v.y > 0) {
+				let normal_v = clipP[0].n.lerp(clipP[1].n, t).normalize()
+				if (normal_v.dot(p.cutVec2()) > 0) {
 					normal_v = normal_v.invert()
 				}
 				Buffer[j] = {
-					brightness: normal_v.dot(Cligth),
+					brightness: normal_v.dot(Vligth),
 					depth,
 					distance: Math.sqrt(p.x ** 2 + p.y ** 2),
 				}
@@ -195,28 +215,44 @@ function renderCamera() {
 				.toString(16)
 				.padStart(2, '0')
 			ctx.fillStyle = `#${hex}${hex}${hex}`
-			const height = clamp(10000 / buf.distance, 10, 500)
+			const height = clamp(70 / buf.distance, 10, 500)
 			ctx.fillRect(2 * i, 500 - height / 2, 2, height)
 		}
 	}
 }
 
-function toView([p, n]: [Vec2, Vec2]): [Vec2, Vec2] {
+function toView({ p, n }: { p: Vec2; n: Vec2 }): { p: Vec2; n: Vec2 } {
 	const P = p.add(camera.p.invert())
 	const F = camera.n.act(0, 1, 1, 0)
-	return [P.rotate(F), n.rotate(F)]
+	return { p: P.rotate(F), n: n.rotate(F) }
 }
-function toBufferIndex(p: Vec2): number {
-	return clamp(
-		Math.round(
-			p
-				.act(xRatio, 0, 0, yRatio)
-				.add(new Vec2(0, yOffset))
-				.scale(camera.far / p.y).x + 250
-		),
-		0,
-		499
-	)
+function toProjection(p: Vec2): Vec2 {
+	return p.act(xRatio, 0, 0, yRatio).add(new Vec2(0, yOffset))
+}
+function toClip([iA, iB]: [{ p: Vec3; n: Vec2 }, { p: Vec3; n: Vec2 }]):
+	| [{ p: Vec3; n: Vec2 }, { p: Vec3; n: Vec2 }]
+	| null {
+	let A = iA
+	let B = iB
+	for (const clip of clipping) {
+		const fa = A.p.z + A.p.value[clip.i] * clip.s
+		const fb = B.p.z + B.p.value[clip.i] * clip.s
+		const insideA = fa >= 0
+		const insideB = fb >= 0
+		if (insideA && insideB) {
+		} else if (insideA && !insideB) {
+			const t = fa / (fa - fb)
+			B.p = A.p.lerp(B.p, t)
+			B.n = A.n.lerp(B.n, t).normalize()
+		} else if (!insideA && insideB) {
+			const t = fa / (fa - fb)
+			A.p = A.p.lerp(B.p, t)
+			A.n = A.n.lerp(B.n, t).normalize()
+		} else {
+			return null
+		}
+	}
+	return [A, B]
 }
 
 function clamp(x: number, min: number, max: number): number {
