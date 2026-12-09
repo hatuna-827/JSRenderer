@@ -159,7 +159,7 @@ function render2D() {
 
 function renderCamera() {
 	if (!ctx) return
-	const Buffer: ({ brightness: number; depth: number; distance: number } | null)[] = Array.from(
+	const Buffer: ({ brightness: number; depth: number; height: number } | null)[] = Array.from(
 		{ length: 500 },
 		() => null
 	)
@@ -181,8 +181,8 @@ function renderCamera() {
 			])
 			if (clipP === null) continue
 			const NDC = [
-				clipP[0].p.cutVec2().scale(1 / clipP[0].p.z),
-				clipP[1].p.cutVec2().scale(1 / clipP[1].p.z),
+				new Vec3(clipP[0].p.x, clipP[0].p.y, 2 * xRatio).scale(1 / clipP[0].p.z),
+				new Vec3(clipP[1].p.x, clipP[1].p.y, 2 * xRatio).scale(1 / clipP[1].p.z),
 			]
 			const startX = clamp(NDC[0].x * 250 + 250, 0, 499)
 			const endX = clamp(NDC[1].x * 250 + 250, 0, 499)
@@ -190,7 +190,8 @@ function renderCamera() {
 			for (let j = Math.round(startX); j * step <= endX * step; j += step) {
 				const t = (j - startX) / (endX - startX)
 				const p = clipP[0].p.lerp(clipP[1].p, t)
-				const depth = NDC[0].lerp(NDC[1], t).y
+				const NDCp = NDC[0].lerp(NDC[1], t)
+				const depth = NDCp.y
 				const buf = Buffer[j]
 				if (depth < 0 || (buf !== null && buf.depth <= depth)) {
 					continue
@@ -202,7 +203,7 @@ function renderCamera() {
 				Buffer[j] = {
 					brightness: normal_v.dot(Vligth),
 					depth,
-					distance: Math.sqrt(p.x ** 2 + p.y ** 2),
+					height: Math.sqrt(NDCp.z),
 				}
 			}
 		}
@@ -215,7 +216,7 @@ function renderCamera() {
 				.toString(16)
 				.padStart(2, '0')
 			ctx.fillStyle = `#${hex}${hex}${hex}`
-			const height = clamp(70 / buf.distance, 10, 500)
+			const height = clamp(buf.height * 500, 10, 500)
 			ctx.fillRect(2 * i, 500 - height / 2, 2, height)
 		}
 	}
