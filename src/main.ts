@@ -203,7 +203,7 @@ function renderCamera() {
 				Buffer[j] = {
 					brightness: normal_v.dot(Vligth),
 					depth,
-					height: Math.sqrt(NDCp.z),
+					height: NDCp.z,
 				}
 			}
 		}
@@ -216,7 +216,7 @@ function renderCamera() {
 				.toString(16)
 				.padStart(2, '0')
 			ctx.fillStyle = `#${hex}${hex}${hex}`
-			const height = clamp(buf.height * 500, 10, 500)
+			const height = clamp(buf.height * 2000, 10, 500)
 			ctx.fillRect(2 * i, 500 - height / 2, 2, height)
 		}
 	}
